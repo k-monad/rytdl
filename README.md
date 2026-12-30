@@ -60,6 +60,47 @@ Streams that already contain video and audio skip this step. For separate tracks
 
 The app saves completed downloads under names such as `Example video [abcDEF_12-3] 2160p.webm`. It never overwrites an existing file.
 
+## Benchmarks
+
+### 4K download times
+
+We downloaded two clips on Windows x64, alternating which tool ran first. Each tool downloaded each clip four times. All 16 downloads completed, and the audio and decoded video matched across tools.
+
+| Video and audio | Output size | rust-ytdl median | yt-dlp median | Time saved by rust-ytdl |
+| --- | ---: | ---: | ---: | ---: |
+| AV1 + AAC · 3840 × 2160 | ~5 MB | **0.50 s** | 2.64 s | 81% |
+| VP9 + Opus · 3840 × 2026 | ~24 MB | **2.78 s** | 3.22 s | 14% |
+
+We timed each process from launch to exit, including stream selection, transfer and merging. A release build of the rust-ytdl 0.4.0 download engine ran without the GUI. The yt-dlp 2026.12.12 Windows CLI used FFmpeg to merge the same tracks.
+
+Startup costs matter more on short downloads. The two tools' times overlapped on the larger clip, and yt-dlp finished first in one pair. These results cover two clips on one connection. Network conditions and server load can change the outcome.
+
+<details>
+<summary>All 16 timings and test settings</summary>
+
+| Clip | Tool | Run 1 | Run 2 | Run 3 | Run 4 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| AV1 + AAC | rust-ytdl | 646 ms | 524 ms | 469 ms | 455 ms |
+| AV1 + AAC | yt-dlp | 2,666 ms | 2,457 ms | 2,662 ms | 2,610 ms |
+| VP9 + Opus | rust-ytdl | 972 ms | 3,050 ms | 2,578 ms | 2,982 ms |
+| VP9 + Opus | yt-dlp | 3,256 ms | 3,285 ms | 3,185 ms | 2,971 ms |
+
+rust-ytdl used **Best available**. We selected the matching YouTube formats in yt-dlp with `-f 401+140` for AV1 and `-f 313+251` for VP9. The CLI ran with user configuration, disk caching, JavaScript runtimes and remote components disabled.
+
+Time saved is the difference between the two unrounded medians divided by the yt-dlp median.
+
+</details>
+
+### Windows x64 package sizes
+
+| Project | File measured | Size |
+| --- | --- | ---: |
+| rust-ytdl 0.4.0 | Locally built release executable | **2.03 MB** |
+| [yt-dlp 2026.12.12](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) | Standalone executable | 23.68 MB |
+| [Tyrrrz/YoutubeDownloader 1.17.2](https://github.com/Tyrrrz/YoutubeDownloader/releases/tag/1.17.2) | Compressed ZIP | 81.86 MB |
+
+Sizes use decimal MB and exclude separately installed tools. The Tyrrrz archive expands to 235.46 MB. We measured its size only.
+
 ## Limits
 
 The app handles one video at a time. It does not download entire playlists, active live streams, private videos or protected tracks. It uses an unofficial player interface without signing in, so changes at YouTube can affect which videos and formats work.
