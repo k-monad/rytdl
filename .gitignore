@@ -1,0 +1,10 @@
+/target/
+/dist/
+/.toolchain/
+/.env*
+*.exe
+*.pdb
+*.log
+*.mp4
+*.webm
+*.part
