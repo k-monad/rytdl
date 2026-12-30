@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="236" viewBox="0 0 880 236" role="img" aria-labelledby="title desc">
+  <title id="title">Combining separate video and audio tracks in Rust</title>
+  <desc id="desc">An AV1 video track and an AAC audio track converge at the Rust muxer. It uses their timestamps to interleave them in one MP4 file without re-encoding.</desc>
+  <rect width="880" height="236" rx="20" fill="#f6eee6"/>
+  <g fill="none" stroke="#75685e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M248 66h22q13 0 13 13v26q0 13 13 13h20m-7-6 7 6-7 6"/>
+    <path d="M248 170h22q13 0 13-13v-26q0-13 13-13"/>
+    <path d="M550 118h61m-7-6 7 6-7 6"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#0c151c">
+    <rect x="26" y="24" width="222" height="84" rx="16" fill="#fffaf5" stroke="#d9d0c8"/>
+    <rect x="26" y="128" width="222" height="84" rx="16" fill="#fffaf5" stroke="#d9d0c8"/>
+    <g font-size="18" font-weight="600">
+      <text x="46" y="56">AV1 video</text>
+      <text x="46" y="160">AAC audio</text>
+    </g>
+    <g fill="#0c151c">
+      <rect x="46" y="72" width="40" height="14" rx="4"/>
+      <rect x="92" y="72" width="48" height="14" rx="4"/>
+      <rect x="146" y="72" width="36" height="14" rx="4"/>
+      <rect x="188" y="72" width="40" height="14" rx="4"/>
+    </g>
+    <path d="M48 184v4m9-9v14m9-19v24m9-16v8m9-12v16m9-10v4m9-8v12m9-18v24m9-21v18m9-14v10m9-7v4m9-10v16m9-21v26m9-21v16m9-11v6m9-12v18m9-11v4m9-11v18m9-16v14m9-13v12m9-8v4" stroke="#986644" stroke-width="4" stroke-linecap="round"/>
+    <rect x="324" y="47" width="226" height="142" rx="16" fill="#fffaf5" stroke="#d9d0c8"/>
+    <g text-anchor="middle">
+      <text x="437" y="85" font-size="21" font-weight="600">Rust muxer</text>
+      <text x="437" y="114" font-size="16" fill="#625d58">Interleave by timestamp</text>
+    </g>
+    <g fill="#0c151c">
+      <rect x="349" y="139" width="25" height="15" rx="4"/>
+      <rect x="392" y="139" width="31" height="15" rx="4"/>
+      <rect x="441" y="139" width="23" height="15" rx="4"/>
+      <rect x="482" y="139" width="29" height="15" rx="4"/>
+    </g>
+    <g fill="#986644">
+      <rect x="378" y="139" width="10" height="15" rx="3"/>
+      <rect x="427" y="139" width="10" height="15" rx="3"/>
+      <rect x="468" y="139" width="10" height="15" rx="3"/>
+      <rect x="515" y="139" width="10" height="15" rx="3"/>
+    </g>
+    <rect x="619" y="47" width="235" height="142" rx="16" fill="#0c151c"/>
+    <g fill="none" stroke="#fffaf5" stroke-width="2" stroke-linejoin="round">
+      <path d="M724 70h17l10 10v26h-27zM741 70v10h10"/>
+      <path d="M734 86v11l9-5.5z" fill="#fffaf5"/>
+    </g>
+    <g text-anchor="middle">
+      <text x="737" y="138" font-size="21" font-weight="600" fill="#fffaf5">One MP4 file</text>
+      <text x="737" y="165" font-size="16" fill="#e6ddd4">Original audio and video</text>
+    </g>
+  </g>
+</svg>
