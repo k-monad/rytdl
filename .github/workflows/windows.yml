@@ -1,0 +1,149 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Request SignPath approval for both executables (main only)
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test both executables
+    runs-on: windows-2025
+    timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.metadata.outputs.version }}
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+      CARGO_TARGET_DIR: target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust for Windows x64
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
+      - run: rustc -vV
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release --bins
+
+      - name: Check both executables against the Cargo version
+        id: metadata
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $pkg = $metadata.packages | Where-Object name -eq 'rytdl'
+          if ($pkg.version -notmatch '^\d+\.\d+\.\d+$' -or !$pkg.version) {
+            throw 'Expected a numeric major.minor.patch package version.'
+          }
+          $version = "$($pkg.version).0"
+          foreach ($stem in 'rytdl', 'rytdl-gui') {
+            $file = Get-Item -LiteralPath "target/release/$stem.exe" -ErrorAction Stop
+            $info = $file.VersionInfo
+            if ($info.ProductName -cne 'rytdl' -or $info.InternalName -cne $stem -or
+                $info.OriginalFilename -cne $file.Name -or !$info.FileDescription -or
+                $info.ProductVersion -cne $version -or $info.FileVersion -cne $version) {
+              throw "Unexpected product metadata for $($file.Name)"
+            }
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            "$($file.Name) $version SHA-256 $hash" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # SignPath retrieves this exact GitHub-hosted ZIP by immutable artifact ID.
+      - name: Upload unsigned Windows pair
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rytdl-windows-x64-unsigned
+          if-no-files-found: error
+          path: |
+            target/release/rytdl.exe
+            target/release/rytdl-gui.exe
+
+  sign:
+    name: Request manual SignPath approval
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.sign &&
+      github.repository == 'k-monad/rytdl' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    environment: signpath
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require completed Foundation onboarding
+        env:
+          ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+          ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          CONFIGURATION: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: |
+          if ($env:ENABLED -cne 'true' -or !$env:ORGANIZATION_ID -or !$env:PROJECT -or
+              !$env:POLICY -or !$env:CONFIGURATION -or !$env:ARTIFACT_ID) {
+            throw 'SignPath is disabled or incomplete. See docs/signpath.md.'
+          }
+
+      - name: Submit the build and wait for approval in SignPath
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3300
+          output-artifact-directory: signed
+
+      - name: Verify both signatures, timestamps and versions before hashing
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $checksums = foreach ($name in 'rytdl-gui.exe', 'rytdl.exe') {
+            $file = Get-Item -LiteralPath "signed/$name" -ErrorAction Stop
+            $info = $file.VersionInfo
+            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
+                !$sig.TimeStamperCertificate -or
+                $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'SignPath Foundation' -or
+                $info.OriginalFilename -cne $name -or $info.ProductName -cne 'rytdl' -or
+                $info.ProductVersion -cne $env:VERSION -or $info.FileVersion -cne $env:VERSION) {
+              throw "Signature, timestamp, publisher or metadata check failed for $name"
+            }
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            "$($hash.ToLowerInvariant())  $name"
+          }
+          $checksums | Set-Content -LiteralPath signed/SHA256SUMS.txt -Encoding ascii
+
+      - name: Upload verified files for the maintainer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rytdl-windows-x64-signed
+          if-no-files-found: error
+          path: |
+            signed/rytdl.exe
+            signed/rytdl-gui.exe
+            signed/SHA256SUMS.txt

@@ -2,6 +2,8 @@
 
 Save a YouTube video, Short or direct HTTPS video file on Windows.
 
+[MIT license](LICENSE) · [Windows builds](https://github.com/k-monad/rytdl/actions/workflows/windows.yml) · [Code signing policy](docs/code-signing.md) · [Privacy policy](docs/privacy.md)
+
 ## Download for Windows x64
 
 **Download the GUI, the CLI, or both.** Each executable works on its own. You can keep both in the same folder.
@@ -15,6 +17,8 @@ Save a YouTube video, Short or direct HTTPS video file on Windows.
 **The v0.5.0 executables are unsigned.** Windows may show an unknown publisher warning. You can [build from source](#build-from-source) or compare your download with the [SHA-256 checksums](https://github.com/k-monad/rytdl/releases/latest/download/SHA256SUMS.txt) from the [latest release](https://github.com/k-monad/rytdl/releases/latest). A matching checksum confirms the file matches the published build. It does not verify the publisher's identity.
 
 Both use the same Rust engine and Windows HTTPS APIs. Neither requires FFmpeg, yt-dlp, Python or a JavaScript runtime.
+
+No installer is needed. To uninstall, delete the executable or executables you downloaded. Your saved videos stay in the folders you chose.
 
 <p align="center">
   <img src="docs/images/ready.png" width="48%" alt="The link field, Best available resolution and Downloads folder in the Windows app">
