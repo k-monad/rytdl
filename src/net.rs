@@ -73,7 +73,12 @@ impl Client {
     pub fn new() -> io::Result<Self> {
         unsafe {
             let session = Handle::new(WinHttpOpen(
-                wide(concat!("rust-ytdl/", env!("CARGO_PKG_VERSION"))).as_ptr(),
+                wide(concat!(
+                    env!("CARGO_PKG_NAME"),
+                    "/",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .as_ptr(),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 null(),
                 null(),

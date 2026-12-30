@@ -21,14 +21,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::download::{Download, Qualities, State, filename};
-use crate::video_url::Source;
 use crate::windows_text::wide;
+use rytdl::{Download, Qualities, Source, State};
 
 #[path = "paint.rs"]
 mod paint;
 
-const TITLE: &str = "rust-ytdl";
+const TITLE: &str = env!("CARGO_PKG_NAME");
 const INTRO: &str = "YouTube videos and Shorts";
 const PLACEHOLDER: &str = "Paste a YouTube link";
 const TIMER: usize = 1;
@@ -105,7 +104,7 @@ fn quality_label(height: Option<u32>) -> String {
 }
 
 fn saved_message(path: &Path) -> String {
-    let name = filename(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     // The final file carries the actual resolution even when a transfer was
     // too quick for a progress update or used a compatible alternative.
     if let Some((stem, extension @ ("mp4" | "webm"))) = name.rsplit_once('.')
@@ -505,11 +504,13 @@ impl Ui {
         match state {
             None => self.poll_quality(),
             Some(State::Saved(path)) => self.complete(&saved_message(&path), false),
-            Some(State::Failed(error)) => self.complete(&error, true),
+            Some(State::Failed(error)) => self.complete(&error.to_string(), true),
             Some(State::Cancelled) => self.complete("Download cancelled.", false),
             Some(_) if self.cancelling.get() => {}
             Some(State::Connecting) => {}
-            Some(State::Downloading(percent, label)) => {
+            Some(State::Downloading(progress)) => {
+                let percent = progress.percent();
+                let label = progress.label;
                 let mut message = "Downloading".to_owned();
                 if !label.is_empty() {
                     message.push_str(&format!(" · {label}"));

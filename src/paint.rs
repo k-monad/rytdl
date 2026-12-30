@@ -346,7 +346,7 @@ pub fn background(dc: HDC, dpi: u32, focused: bool, progress: Option<u8>) {
     };
     c.logo();
     c.text(
-        "rust-ytdl",
+        super::TITLE,
         [56., 21., 210.],
         16.,
         true,

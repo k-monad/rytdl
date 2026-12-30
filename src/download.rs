@@ -16,14 +16,60 @@ use crate::webm;
 use crate::windows_text::wide;
 use crate::youtube::{self, Container, Profile, Streams, Track, Variant};
 
+/// One transfer, including both tracks when video and audio are separate.
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub bytes: u64,
+    pub total: Option<u64>,
+    pub label: String,
+}
+
+impl Progress {
+    /// Reserve 100% until the final file has been published.
+    pub fn percent(&self) -> Option<u8> {
+        self.total
+            .map(|total| (u128::from(self.bytes) * 100 / u128::from(total.max(1))).min(99) as u8)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Failure {
+    ResolutionUnavailable(u32),
+    AlreadyExists,
+    Other(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ResolutionUnavailable(size) => {
+                write!(f, "{size}p is unavailable. Choose a different resolution.")
+            }
+            Self::AlreadyExists => {
+                f.write_str("A video with that filename is already in the folder.")
+            }
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::AlreadyExists => Self::AlreadyExists,
+            _ => Self::Other(error.to_string()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum State {
     Connecting,
-    Downloading(Option<u8>, String),
+    Downloading(Progress),
     Finishing,
     Combining,
     Saved(PathBuf),
-    Failed(String),
+    Failed(Failure),
     Cancelled,
 }
 
@@ -51,7 +97,7 @@ impl Download {
                 let final_state = match result {
                     Ok(path) => State::Saved(path),
                     Err(_) if worker_cancel.load(Ordering::Relaxed) => State::Cancelled,
-                    Err(error) => State::Failed(error.to_string()),
+                    Err(error) => State::Failed(error),
                 };
                 *worker_state.lock().unwrap() = final_state;
             })?;
@@ -161,6 +207,31 @@ fn container(header: &[u8], media_type: Option<&str>, path: &str) -> Option<&'st
     if header.len() < 16 {
         return None;
     }
+    // Older QuickTime movies can start with moov instead of ftyp. Require a
+    // version-0 movie header followed by a track and a video media handler.
+    if media_type == Some("video/quicktime")
+        && &header[4..8] == b"moov"
+        && &header[12..16] == b"mvhd"
+        && header.get(16) == Some(&0)
+    {
+        let movie = u32::from_be_bytes(header[..4].try_into().ok()?);
+        let mvhd = u32::from_be_bytes(header[8..12].try_into().ok()?);
+        if mvhd != 108 {
+            return None;
+        }
+        let offset = 8 + mvhd as usize;
+        let track = header.get(offset..)?;
+        let size = u32::from_be_bytes(track.get(..4)?.try_into().ok()?);
+        if track.get(4..8)? == b"trak"
+            && size >= 16
+            && size <= movie.saturating_sub(offset as u32)
+            && track[..track.len().min(size as usize)]
+                .windows(8)
+                .any(|tag| tag == b"mhlrvide")
+        {
+            return Some("mov");
+        }
+    }
     if &header[4..8] == b"ftyp" {
         // Some archival QuickTime files wrap an MPEG program stream in an m1s track.
         if &header[8..12] == b"qt  "
@@ -250,14 +321,7 @@ fn link_filename(url: &Url) -> String {
 fn publish(source: &Path, target: &Path) -> io::Result<()> {
     // With flags zero, Windows performs a same-volume move and refuses an existing target.
     if unsafe { MoveFileExW(wide(source).as_ptr(), wide(target).as_ptr(), 0) } == 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            return Err(io::Error::new(
-                error.kind(),
-                "A video with that filename is already in the folder.",
-            ));
-        }
-        return Err(error);
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
@@ -290,10 +354,6 @@ fn copy_part(
         ));
     }
     Ok(())
-}
-
-fn percent(size: u64, total: u64) -> u8 {
-    (u128::from(size) * 100 / u128::from(total.max(1))).min(99) as u8
 }
 
 fn download_track(
@@ -336,10 +396,7 @@ fn download_track(
 
 fn check_destination(target: &Path) -> io::Result<()> {
     if target.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "A video with that filename is already in the folder.",
-        ));
+        return Err(io::ErrorKind::AlreadyExists.into());
     }
     Ok(())
 }
@@ -350,10 +407,10 @@ fn download_video(
     requested: Option<u32>,
     state: &Mutex<State>,
     cancelled: &AtomicBool,
-) -> io::Result<PathBuf> {
+) -> Result<PathBuf, Failure> {
     if !destination.is_absolute() || !destination.is_dir() {
-        return Err(io::Error::other(
-            "Choose an existing folder to save the video.",
+        return Err(Failure::Other(
+            "Choose an existing folder to save the video.".into(),
         ));
     }
     let folder = destination.canonicalize()?;
@@ -368,30 +425,29 @@ fn download_video(
         Source::Youtube(id) => {
             let media = resolve(&client, &id, cancelled)?;
             let name = format!("{} [{id}]", safe_stem(&media.title));
-            let mut choices = media.choices(requested).peekable();
-            while let Some(variant) = choices.next() {
+            for variant in media.choices(requested) {
                 check_cancel(cancelled)?;
                 let result = transfer.save(&name, variant);
                 if let Err(error) = &result
                     && error
                         .get_ref()
                         .is_some_and(|e| e.is::<crate::net::Unavailable>())
-                    && choices.peek().is_some()
                 {
                     continue;
                 }
-                return result;
+                return result.map_err(Failure::from);
             }
-            Err(io::Error::other(
-                "That resolution is no longer available. Pick another one.",
-            ))
+            Err(match requested {
+                Some(size) => Failure::ResolutionUnavailable(size),
+                None => Failure::Other(crate::net::Unavailable.to_string()),
+            })
         }
         Source::File(url) => {
             let stage = transfer.stage()?;
             let output = stage.path().join("output");
             let response = client.get(url, |_| true, cancelled)?;
             let target = download_file(response, None, &folder, &output, state, cancelled, "")?;
-            transfer.finish(&output, target)
+            transfer.finish(&output, target).map_err(Failure::from)
         }
     }
 }
@@ -435,8 +491,11 @@ impl Transfer<'_> {
                     .checked_add(audio.length)
                     .ok_or_else(|| io::Error::other("The video is too large."))?;
                 let progress = |size| {
-                    *self.state.lock().unwrap() =
-                        State::Downloading(Some(percent(size, total)), label.clone());
+                    *self.state.lock().unwrap() = State::Downloading(Progress {
+                        bytes: size,
+                        total: Some(total),
+                        label: label.clone(),
+                    });
                 };
                 progress(0);
                 download_track(self.client, video, &video_path, self.cancelled, progress)?;
@@ -502,8 +561,11 @@ fn download_file(
         expected,
         cancelled,
         |bytes| {
-            *state.lock().unwrap() =
-                State::Downloading(expected.map(|size| percent(bytes, size)), label.to_owned());
+            *state.lock().unwrap() = State::Downloading(Progress {
+                bytes,
+                total: expected,
+                label: label.to_owned(),
+            });
         },
     )?;
     writer.flush()?;
@@ -511,19 +573,42 @@ fn download_file(
     Ok(target)
 }
 
-pub fn filename(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::copy_part;
-    use super::{container, publish, safe_stem};
+    use super::{Failure, Progress, container, copy_part, publish, safe_stem};
     use std::fs;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn transfer_progress_handles_large_and_unknown_totals() {
+        let mut progress = Progress {
+            bytes: u64::MAX / 2,
+            total: Some(u64::MAX),
+            label: String::new(),
+        };
+        assert_eq!(progress.percent(), Some(49));
+        progress.bytes = u64::MAX;
+        assert_eq!(progress.percent(), Some(99));
+        progress.total = None;
+        assert_eq!(progress.percent(), None);
+    }
+
+    #[test]
+    fn recognizes_classic_quicktime_video_without_a_file_type_box() {
+        let mut header = [0u8; 200];
+        header[..16].copy_from_slice(b"\0\0\0\xc8moov\0\0\0\x6cmvhd");
+        header[116..124].copy_from_slice(b"\0\0\0\x54trak");
+        header[168..176].copy_from_slice(b"mhlrvide");
+        let mime = Some("video/quicktime");
+        assert_eq!(container(&header, mime, "clip.mov"), Some("mov"));
+        assert_eq!(container(&header, None, "clip.mov"), None);
+        assert_eq!(container(&header[..120], mime, "clip.mov"), None);
+        header[119] += 1;
+        assert_eq!(container(&header, mime, "clip.mov"), None);
+        header[119] -= 1;
+        header[172..176].copy_from_slice(b"soun");
+        assert_eq!(container(&header, mime, "clip.mov"), None);
+    }
 
     #[test]
     fn checks_exact_length_and_cancellation() {
@@ -554,7 +639,10 @@ mod tests {
         let target = folder.path().join("Video.mp4");
         fs::write(&source, b"video").unwrap();
         fs::write(&target, b"original").unwrap();
-        assert!(publish(&source, &target).is_err());
+        assert!(matches!(
+            Failure::from(publish(&source, &target).unwrap_err()),
+            Failure::AlreadyExists
+        ));
         assert_eq!(fs::read(&target).unwrap(), b"original");
         fs::remove_file(&target).unwrap();
         publish(&source, &target).unwrap();

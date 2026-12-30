@@ -6,21 +6,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod download;
-#[cfg(any(windows, test))]
-mod mux;
-#[cfg(windows)]
-mod net;
-#[cfg(any(windows, test))]
-mod video_url;
-#[cfg(any(windows, test))]
-mod webm;
-#[cfg(windows)]
 mod window;
 #[cfg(windows)]
 mod windows_text;
-#[cfg(any(windows, test))]
-mod youtube;
 
 #[cfg(windows)]
 fn main() {
@@ -29,5 +17,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Video Downloader requires Windows.");
+    eprintln!("{} requires Windows.", env!("CARGO_BIN_NAME"));
 }

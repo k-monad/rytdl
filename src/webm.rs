@@ -422,8 +422,9 @@ fn mux<R: Read + Seek>(
     let info_pos = out.stream_position()? - segment;
     let mut info = Vec::new();
     write_element(&mut info, 0x2ad7b1, &video.scale.to_be_bytes())?;
-    write_element(&mut info, 0x4d80, b"rust-ytdl")?;
-    write_element(&mut info, 0x5741, b"rust-ytdl")?;
+    let app = env!("CARGO_PKG_NAME").as_bytes();
+    write_element(&mut info, 0x4d80, app)?;
+    write_element(&mut info, 0x5741, app)?;
     let duration = video.duration.max(audio.duration);
     if duration > 0.0 {
         write_element(&mut info, 0x4489, &duration.to_be_bytes())?;
