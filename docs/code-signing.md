@@ -1,28 +1,44 @@
 # Code signing policy
 
-This policy covers the two Windows executables that the project builds from this repository, `rytdl-gui.exe` and `rytdl.exe`.
+The Windows desktop app (`rytdl-gui.exe`) and CLI (`rytdl.exe`) share one project-managed, self-signed Authenticode certificate. The original [v0.5.0 release](https://github.com/k-monad/rytdl/releases/tag/v0.5.0) remains unsigned and predates this workflow.
 
-**Current status.** Both v0.5.0 downloads are unsigned. The project is preparing to apply to SignPath Foundation. No approval or certificate is in place. A SHA-256 checksum lets you compare a download with a published file but does not establish the publisher's identity.
+## Verify a self-signed build
 
-If the Foundation accepts the project, releases signed through the program will carry this credit.
+Windows does not automatically trust this certificate. SmartScreen can still warn about an unknown publisher. You do not need to install a root certificate or change Windows security settings to verify the download.
 
-> Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Use the [GitHub CLI](https://cli.github.com/) to verify the file against the project's [Windows workflow](https://github.com/k-monad/rytdl/actions/workflows/windows.yml). Run the command for the executable you downloaded.
 
-## Roles and review
+```powershell
+gh attestation verify .\rytdl-gui.exe --repo k-monad/rytdl --signer-workflow k-monad/rytdl/.github/workflows/windows.yml --source-ref refs/heads/main
+gh attestation verify .\rytdl.exe --repo k-monad/rytdl --signer-workflow k-monad/rytdl/.github/workflows/windows.yml --source-ref refs/heads/main
+```
 
-| Role | Responsible maintainer | Responsibility |
-| --- | --- | --- |
-| Author and committer | [k-monad](https://github.com/k-monad) | Maintain the source, dependencies and build configuration. |
-| Reviewer | [k-monad](https://github.com/k-monad) | Review contributions from outside the maintainer team before merging, including changes to build scripts and workflows. |
-| Signing approver | [k-monad](https://github.com/k-monad) | Check the source revision, build and both files, then manually approve or reject each signing request in SignPath. |
+Check that the attested source commit matches the release. You can add `--source-digest` followed by the full commit SHA to require a specific revision. These attestations cover the signed executables and their checksum file. They establish the GitHub workflow origin. They do not certify the publisher's legal identity or guarantee that a program is safe.
 
-All team members must use multi-factor authentication on GitHub and SignPath. Automation may submit a request. Only a human approver may authorize signing.
+The following SHA-256 fingerprint identifies the current certificate.
 
-## Release process
+```text
+F4DB576DF169A1D1D778B98AB0814E38B5687CBFA34A003AB85016740CB509DA
+```
 
-1. The [Windows workflow](https://github.com/k-monad/rytdl/actions/workflows/windows.yml) builds both executables from the same commit on a GitHub-hosted runner using the locked Rust dependencies. It runs tests, checks the Windows product and file metadata and uploads the two unsigned files together.
-2. Only a manual signing run on the project's `main` branch may submit the resulting GitHub artifact. Pull requests and routine builds cannot request a signature. Local builds and third-party binaries are outside this policy.
-3. Before approval, the maintainer checks the commit, workflow changes, artifact contents and version against the intended release. SignPath must verify the origin of the build. Unexpected requests must be rejected.
-4. For signed releases, the workflow checks both Windows signatures and timestamps before producing checksums. The maintainer publishes the two executables separately, with checksums and a link to this policy. Unsigned builds must be identified as such.
+To inspect the embedded signer in PowerShell, substitute the filename you downloaded.
 
-See the [privacy policy](privacy.md) for details about network requests and local files. Maintainers can consult the [Windows signing setup](signpath.md) and [SignPath Foundation conditions](https://signpath.org/terms).
+```powershell
+$signature = Get-AuthenticodeSignature -LiteralPath .\rytdl.exe
+$signature.SignerCertificate.GetCertHashString('SHA256')
+```
+
+A matching fingerprint identifies the certificate. Use the attestation to verify the actual file. If verification fails, do not run the file.
+
+## Maintainer workflow
+
+1. Review the intended commit on `main`. In **Actions → Windows → Run workflow**, choose `main` and check **Self-sign and attest both executables**. Pull requests and ordinary pushes run the build and tests without signing.
+2. A dedicated GitHub-hosted Windows job downloads only the tested pair from the same run. It checks the filenames and version metadata, signs both files with SHA-256 and verifies each signature with the Windows SDK and the pinned fingerprint. It trusts the pinned certificate only on the disposable runner during verification.
+3. The job generates `SHA256SUMS.txt` from the signed bytes and creates GitHub attestations. Download `rytdl-windows-x64-self-signed` and verify both executables before publishing them separately with their checksums. The workflow cannot publish releases.
+4. Use a new version for a new release. Keep already published files and tags intact.
+
+## Certificate management
+
+The `windows-signing` environment is restricted to the `main` branch. Its encrypted secrets `RYTDL_PFX_BASE64` and `RYTDL_PFX_PASSWORD` hold a password-protected code-signing key and its password. Only the signing step uses them. Keep private keys out of source control, logs and uploaded artifacts.
+
+The certificate expires on **December 30, 2029 UTC**. The project does not use an external Authenticode timestamp service. Rotate the certificate before it expires or if the key is compromised. Pause signing, replace both environment secrets with a new code-signing identity, update the SHA-256 fingerprint here and in the workflow, and verify a fresh manual build. Record the change in the next release notes.

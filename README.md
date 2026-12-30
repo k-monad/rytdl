@@ -14,7 +14,9 @@ Save a YouTube video, Short or direct HTTPS video file on Windows.
 | [Command line (CLI)](#command-line) | [rytdl.exe](https://github.com/k-monad/rytdl/releases/latest/download/rytdl.exe) | Run `.\rytdl.exe --help` in PowerShell or Command Prompt. |
 | Both | Download both files above | Open the app or run a command whenever you like. |
 
-**The v0.5.0 executables are unsigned.** Windows may show an unknown publisher warning. You can [build from source](#build-from-source) or compare your download with the [SHA-256 checksums](https://github.com/k-monad/rytdl/releases/latest/download/SHA256SUMS.txt) from the [latest release](https://github.com/k-monad/rytdl/releases/latest). A matching checksum confirms the file matches the published build. It does not verify the publisher's identity.
+**The v0.5.0 downloads are unsigned.** Compare your file with the [checksums](https://github.com/k-monad/rytdl/releases/latest/download/SHA256SUMS.txt) from the [latest release](https://github.com/k-monad/rytdl/releases/latest) or [build from source](#build-from-source).
+
+New manual builds can use self-signed Windows signatures and GitHub build attestations. Windows may still warn about an unknown publisher. See [how to verify a self-signed build](docs/code-signing.md#verify-a-self-signed-build).
 
 Both use the same Rust engine and Windows HTTPS APIs. Neither requires FFmpeg, yt-dlp, Python or a JavaScript runtime.
 

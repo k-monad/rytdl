@@ -8,3 +8,6 @@
 *.mp4
 *.webm
 *.part
+*.pfx
+*.p12
+*.key

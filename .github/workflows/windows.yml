@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       sign:
-        description: Request SignPath approval for both executables (main only)
+        description: Self-sign and attest both executables (main only)
         type: boolean
         default: false
         required: false
@@ -63,7 +63,7 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      # SignPath retrieves this exact GitHub-hosted ZIP by immutable artifact ID.
+      # The signing job consumes this run's immutable artifact ID.
       - name: Upload unsigned Windows pair
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         id: upload
@@ -76,72 +76,117 @@ jobs:
             target/release/rytdl-gui.exe
 
   sign:
-    name: Request manual SignPath approval
+    name: Self-sign and attest both Windows executables
     needs: build
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.sign &&
       github.repository == 'k-monad/rytdl' && github.ref == 'refs/heads/main'
     runs-on: windows-2025
-    timeout-minutes: 65
-    environment: signpath
+    timeout-minutes: 15
+    environment: windows-signing
     permissions:
       actions: read
       contents: read
+      id-token: write
+      attestations: write
     steps:
-      - name: Require completed Foundation onboarding
-        env:
-          ENABLED: ${{ vars.SIGNPATH_ENABLED }}
-          ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          CONFIGURATION: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
-        run: |
-          if ($env:ENABLED -cne 'true' -or !$env:ORGANIZATION_ID -or !$env:PROJECT -or
-              !$env:POLICY -or !$env:CONFIGURATION -or !$env:ARTIFACT_ID) {
-            throw 'SignPath is disabled or incomplete. See docs/signpath.md.'
-          }
-
-      - name: Submit the build and wait for approval in SignPath
-        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+      # No checkout or execution of build outputs in the signing job.
+      - name: Download the unsigned pair from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
-          parameters: |
-            version: ${{ toJSON(needs.build.outputs.version) }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3300
-          output-artifact-directory: signed
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: signed
 
-      - name: Verify both signatures, timestamps and versions before hashing
+      - name: Sign with the project certificate and verify the exact signer
         shell: pwsh
         env:
+          PFX: ${{ secrets.RYTDL_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.RYTDL_PFX_PASSWORD }}
+          CERT_SHA256: 'F4DB576DF169A1D1D778B98AB0814E38B5687CBFA34A003AB85016740CB509DA'
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          $checksums = foreach ($name in 'rytdl-gui.exe', 'rytdl.exe') {
-            $file = Get-Item -LiteralPath "signed/$name" -ErrorAction Stop
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:PFX -or !$env:PFX_PASSWORD) {
+            throw 'A disposable GitHub-hosted Windows runner and signing environment are required.'
+          }
+          $names = 'rytdl-gui.exe', 'rytdl.exe'
+          $items = @(Get-ChildItem -LiteralPath signed -Force)
+          if ($items.Count -ne 2 -or (Compare-Object $names $items.Name -CaseSensitive)) {
+            throw 'Expected exactly the GUI and CLI.'
+          }
+          foreach ($file in $items) {
             $info = $file.VersionInfo
-            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
-            if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
-                !$sig.TimeStamperCertificate -or
-                $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'SignPath Foundation' -or
-                $info.OriginalFilename -cne $name -or $info.ProductName -cne 'rytdl' -or
-                $info.ProductVersion -cne $env:VERSION -or $info.FileVersion -cne $env:VERSION) {
-              throw "Signature, timestamp, publisher or metadata check failed for $name"
+            if ($info.ProductName -cne 'rytdl' -or $info.OriginalFilename -cne $file.Name -or
+                $info.ProductVersion -cne $env:VERSION -or $info.FileVersion -cne $env:VERSION -or
+                (Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
+              throw "Unexpected input $($file.Name)"
             }
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+          }
+
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $tool = Get-ChildItem "$sdk\10.*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK SignTool is missing.' }
+
+          $pfxBytes = [Convert]::FromBase64String($env:PFX)
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $pfxBytes, $env:PFX_PASSWORD, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
+          $env:PFX = $env:PFX_PASSWORD = $null
+          [Array]::Clear($pfxBytes, 0, $pfxBytes.Length)
+          if (!$cert.HasPrivateKey -or $cert.GetCertHashString('SHA256') -cne $env:CERT_SHA256 -or
+              $cert.NotBefore -gt (Get-Date) -or $cert.NotAfter -le (Get-Date)) {
+            throw 'Signing identity is missing, unexpected or expired.'
+          }
+
+          # Trust only the pinned public certificate for verification on this fresh VM.
+          $public = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData)
+          $root = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+          $root.Open('ReadWrite')
+          try {
+            if ($root.Certificates.Contains($public)) { throw 'Unexpected pre-existing certificate.' }
+            $root.Add($public)
+            try {
+              foreach ($file in $items) {
+                $null = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $cert -HashAlgorithm SHA256 -IncludeChain Signer
+                & $tool.FullName verify /pa /all $file.FullName
+                if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed for $($file.Name)" }
+                $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+                if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
+                    $sig.SignerCertificate.GetCertHashString('SHA256') -cne $env:CERT_SHA256) {
+                  throw "Unexpected signature for $($file.Name)"
+                }
+              }
+            } finally {
+              $root.Remove($public)
+            }
+          } finally {
+            $root.Dispose()
+            $public.Dispose()
+            $cert.Dispose()
+          }
+          $hashes = foreach ($name in $names) {
+            $hash = (Get-FileHash -LiteralPath "signed/$name" -Algorithm SHA256).Hash
             "$($hash.ToLowerInvariant())  $name"
           }
-          $checksums | Set-Content -LiteralPath signed/SHA256SUMS.txt -Encoding ascii
+          $hashes | Set-Content -LiteralPath signed/SHA256SUMS.txt -Encoding ascii
+          "Self-signed certificate SHA-256 $env:CERT_SHA256" >> $env:GITHUB_STEP_SUMMARY
+          $hashes >> $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload verified files for the maintainer
+      - name: Attest the signed bytes with GitHub Actions
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: |
+            signed/rytdl.exe
+            signed/rytdl-gui.exe
+            signed/SHA256SUMS.txt
+
+      - name: Upload the self-signed pair and checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rytdl-windows-x64-signed
+          name: rytdl-windows-x64-self-signed
           if-no-files-found: error
           path: |
             signed/rytdl.exe
