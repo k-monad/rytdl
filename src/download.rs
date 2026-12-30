@@ -12,13 +12,14 @@ use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 use crate::mux;
 use crate::net::{Client, check_cancel};
 use crate::video_url::{Source, media_host};
+use crate::webm;
 use crate::windows_text::wide;
-use crate::youtube::{self, Streams, Track};
+use crate::youtube::{self, Container, Profile, Streams, Track, Variant};
 
 #[derive(Clone)]
 pub enum State {
     Connecting,
-    Downloading(Option<u8>),
+    Downloading(Option<u8>, String),
     Finishing,
     Combining,
     Saved(PathBuf),
@@ -32,7 +33,7 @@ pub struct Download {
 }
 
 impl Download {
-    pub fn start(source: Source, destination: PathBuf) -> io::Result<Self> {
+    pub fn start(source: Source, destination: PathBuf, requested: Option<u32>) -> io::Result<Self> {
         let state = Arc::new(Mutex::new(State::Connecting));
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_state = Arc::clone(&state);
@@ -40,7 +41,13 @@ impl Download {
         thread::Builder::new()
             .name("video-download".into())
             .spawn(move || {
-                let result = download_video(source, &destination, &worker_state, &worker_cancel);
+                let result = download_video(
+                    source,
+                    &destination,
+                    requested,
+                    &worker_state,
+                    &worker_cancel,
+                );
                 let final_state = match result {
                     Ok(path) => State::Saved(path),
                     Err(_) if worker_cancel.load(Ordering::Relaxed) => State::Cancelled,
@@ -60,10 +67,77 @@ impl Download {
     }
 }
 
+// Resolve only on demand. Editing the link drops this handle and cancels stale work.
+pub struct Qualities {
+    receiver: std::sync::mpsc::Receiver<Result<Vec<u32>, String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Qualities {
+    pub fn start(source: Source) -> io::Result<Self> {
+        let Source::Youtube(id) = source else {
+            return Err(io::Error::other(
+                "Direct links use the original file quality.",
+            ));
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        thread::Builder::new()
+            .name("video-qualities".into())
+            .spawn(move || {
+                let result = Client::new()
+                    .and_then(|client| resolve(&client, &id, &stop))
+                    .map(|video| video.resolutions())
+                    .map_err(|e| e.to_string());
+                let _ = sender.send(result);
+            })?;
+        Ok(Self {
+            receiver,
+            cancelled,
+        })
+    }
+
+    pub fn result(&self) -> Option<Result<Vec<u32>, String>> {
+        use std::sync::mpsc::TryRecvError;
+        match self.receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("Could not load resolutions.".to_string())),
+        }
+    }
+}
+
+impl Drop for Qualities {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 fn resolve(client: &Client, id: &str, cancelled: &AtomicBool) -> io::Result<youtube::Video> {
+    let mut video = read_profile(client, id, Profile::Adaptive, cancelled)?;
+    // Preserve the compatible MP4 selection when the adaptive list is incomplete.
+    if let Ok(extra) = read_profile(client, id, Profile::Compatible, cancelled) {
+        video.extend(extra);
+    }
+    check_cancel(cancelled)?;
+    if video.variants.is_empty() {
+        return Err(io::Error::other(
+            "No supported video and audio pair is available.",
+        ));
+    }
+    Ok(video)
+}
+
+fn read_profile(
+    client: &Client,
+    id: &str,
+    profile: Profile,
+    cancelled: &AtomicBool,
+) -> io::Result<youtube::Video> {
     const LIMIT: u64 = 4 * 1024 * 1024;
     let mut response = client
-        .player(&youtube::player_request(id), cancelled)?
+        .player(&youtube::player_request(id, profile), cancelled)?
         .take(LIMIT + 1);
     let mut data = Vec::new();
     let mut block = [0; 32 * 1024];
@@ -80,7 +154,7 @@ fn resolve(client: &Client, id: &str, cancelled: &AtomicBool) -> io::Result<yout
     }
     let player = serde_json::from_slice(&data)
         .map_err(|_| io::Error::other("YouTube did not return valid playback information."))?;
-    youtube::select(&player, id).map_err(io::Error::other)
+    youtube::parse(&player, id, profile).map_err(io::Error::other)
 }
 
 fn container(header: &[u8], media_type: Option<&str>, path: &str) -> Option<&'static str> {
@@ -273,6 +347,7 @@ fn check_destination(target: &Path) -> io::Result<()> {
 fn download_video(
     source: Source,
     destination: &Path,
+    requested: Option<u32>,
     state: &Mutex<State>,
     cancelled: &AtomicBool,
 ) -> io::Result<PathBuf> {
@@ -283,58 +358,111 @@ fn download_video(
     }
     let folder = destination.canonicalize()?;
     let client = Client::new()?;
-    let stage = tempfile::Builder::new()
-        .prefix(".video-download-")
-        .tempdir_in(&folder)?;
-    let output = stage.path().join("output");
-    let target = match source {
+    let transfer = Transfer {
+        client: &client,
+        folder: &folder,
+        state,
+        cancelled,
+    };
+    match source {
         Source::Youtube(id) => {
             let media = resolve(&client, &id, cancelled)?;
             let name = format!("{} [{id}]", safe_stem(&media.title));
-            match media.streams {
-                Streams::Separate { video, audio } => {
-                    let target = folder.join(format!("{name}.mp4"));
-                    check_destination(&target)?;
-                    let video_path = stage.path().join("video");
-                    let audio_path = stage.path().join("audio");
-                    let total = video
-                        .length
-                        .checked_add(audio.length)
-                        .ok_or_else(|| io::Error::other("The video is too large."))?;
-                    let progress = |size| {
-                        *state.lock().unwrap() = State::Downloading(Some(percent(size, total)));
-                    };
-                    download_track(&client, &video, &video_path, cancelled, progress)?;
-                    download_track(&client, &audio, &audio_path, cancelled, |size| {
-                        progress(video.length + size)
-                    })?;
-                    *state.lock().unwrap() = State::Combining;
-                    mux::combine(&video_path, &audio_path, &output, cancelled)?;
-                    target
+            let mut choices = media.choices(requested).peekable();
+            while let Some(variant) = choices.next() {
+                check_cancel(cancelled)?;
+                let result = transfer.save(&name, variant);
+                if let Err(error) = &result
+                    && error
+                        .get_ref()
+                        .is_some_and(|e| e.is::<crate::net::Unavailable>())
+                    && choices.peek().is_some()
+                {
+                    continue;
                 }
-                Streams::Combined(url) => download_file(
-                    client.get(url, media_host, cancelled)?,
-                    Some(name),
-                    &folder,
-                    &output,
-                    state,
-                    cancelled,
-                )?,
+                return result;
             }
+            Err(io::Error::other(
+                "That resolution is no longer available. Pick another one.",
+            ))
         }
-        Source::File(url) => download_file(
-            client.get(url, |_| true, cancelled)?,
-            None,
-            &folder,
-            &output,
-            state,
-            cancelled,
-        )?,
-    };
-    *state.lock().unwrap() = State::Finishing;
-    check_cancel(cancelled)?;
-    publish(&output, &target)?;
-    Ok(target)
+        Source::File(url) => {
+            let stage = transfer.stage()?;
+            let output = stage.path().join("output");
+            let response = client.get(url, |_| true, cancelled)?;
+            let target = download_file(response, None, &folder, &output, state, cancelled, "")?;
+            transfer.finish(&output, target)
+        }
+    }
+}
+
+struct Transfer<'a> {
+    client: &'a Client,
+    folder: &'a Path,
+    state: &'a Mutex<State>,
+    cancelled: &'a AtomicBool,
+}
+
+impl Transfer<'_> {
+    fn stage(&self) -> io::Result<tempfile::TempDir> {
+        tempfile::Builder::new()
+            .prefix(".video-download-")
+            .tempdir_in(self.folder)
+    }
+
+    fn finish(&self, output: &Path, target: PathBuf) -> io::Result<PathBuf> {
+        *self.state.lock().unwrap() = State::Finishing;
+        check_cancel(self.cancelled)?;
+        publish(output, &target)?;
+        Ok(target)
+    }
+
+    fn save(&self, stem: &str, variant: &Variant) -> io::Result<PathBuf> {
+        let name = format!("{stem} {}p", variant.resolution());
+        let label = variant.label();
+        let stage = self.stage()?;
+        let output = stage.path().join("output");
+        let target = match &variant.streams {
+            Streams::Separate { video, audio } => {
+                let target = self
+                    .folder
+                    .join(format!("{name}.{}", variant.container.extension()));
+                check_destination(&target)?;
+                let video_path = stage.path().join("video");
+                let audio_path = stage.path().join("audio");
+                let total = video
+                    .length
+                    .checked_add(audio.length)
+                    .ok_or_else(|| io::Error::other("The video is too large."))?;
+                let progress = |size| {
+                    *self.state.lock().unwrap() =
+                        State::Downloading(Some(percent(size, total)), label.clone());
+                };
+                progress(0);
+                download_track(self.client, video, &video_path, self.cancelled, progress)?;
+                download_track(self.client, audio, &audio_path, self.cancelled, |size| {
+                    progress(video.length + size)
+                })?;
+                *self.state.lock().unwrap() = State::Combining;
+                let muxer = match variant.container {
+                    Container::Mp4 => mux::combine,
+                    Container::Webm => webm::combine,
+                };
+                muxer(&video_path, &audio_path, &output, self.cancelled)?;
+                target
+            }
+            Streams::Combined(url) => download_file(
+                self.client.get(url.clone(), media_host, self.cancelled)?,
+                Some(name),
+                self.folder,
+                &output,
+                self.state,
+                self.cancelled,
+                &label,
+            )?,
+        };
+        self.finish(&output, target)
+    }
 }
 
 fn download_file(
@@ -344,6 +472,7 @@ fn download_file(
     output: &Path,
     state: &Mutex<State>,
     cancelled: &AtomicBool,
+    label: &str,
 ) -> io::Result<PathBuf> {
     check_cancel(cancelled)?;
     let expected = response.length().filter(|&length| length != 0);
@@ -373,7 +502,8 @@ fn download_file(
         expected,
         cancelled,
         |bytes| {
-            *state.lock().unwrap() = State::Downloading(expected.map(|size| percent(bytes, size)));
+            *state.lock().unwrap() =
+                State::Downloading(expected.map(|size| percent(bytes, size)), label.to_owned());
         },
     )?;
     writer.flush()?;

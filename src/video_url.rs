@@ -1,6 +1,6 @@
 use url::Url;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Youtube(String),
     File(Url),

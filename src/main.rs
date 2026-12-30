@@ -13,6 +13,8 @@ mod mux;
 mod net;
 #[cfg(any(windows, test))]
 mod video_url;
+#[cfg(any(windows, test))]
+mod webm;
 #[cfg(windows)]
 mod window;
 #[cfg(windows)]

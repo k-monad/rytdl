@@ -1,4 +1,4 @@
-//! Combine single-track fragmented AVC and AAC MP4s without decoding their samples.
+//! Interleave fragmented AVC, AV1 or VP9 video and AAC audio without transcoding.
 //! Only a single traf/trun per moof with a contiguous mdat is supported.
 
 use std::fs::File;
@@ -200,12 +200,18 @@ impl Track {
         }
         let stbl = child(minf, b"stbl")?;
         let stsd = child(stbl, b"stsd")?;
-        let codec = if id == 1 { b"avc1" } else { b"mp4a" };
+        // Copy the whole sample entry including avcC, av1C, vpcC and color metadata.
+        let codec = &bytes::<4>(stsd, 20)?;
+        let supported = if id == 1 {
+            matches!(codec, b"avc1" | b"av01" | b"vp09")
+        } else {
+            codec == b"mp4a"
+        };
         let handler = if id == 1 { b"vide" } else { b"soun" };
         if word(child(stbl, b"stsz")?, 16)? != 0
             || word(stsd, 12)? != 1
             || word(stsd, 16)? as usize != stsd.len() - 16
-            || &bytes::<4>(stsd, 20)? != codec
+            || !supported
             || bytes::<2>(stsd, 30)? != [0, 1]
             || &bytes::<4>(child(mdia, b"hdlr")?, 16)? != handler
         {
@@ -494,6 +500,30 @@ mod tests {
                 metadata(&mut file, b"mdat", &stop)?.unwrap(),
                 atom(b"mdat", &[sample])
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_modern_video_sample_entries() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let video = dir.path().join("video");
+        let audio = dir.path().join("audio");
+        fs::write(&audio, stream(false))?;
+        for tag in [b"av01", b"vp09", b"encv"] {
+            let mut data = stream(true);
+            let at = data.windows(4).position(|w| w == b"avc1").unwrap();
+            data[at..at + 4].copy_from_slice(tag);
+            fs::write(&video, data)?;
+            let output = dir.path().join(std::str::from_utf8(tag).unwrap());
+            let result = combine(&video, &audio, &output, &AtomicBool::new(false));
+            if tag == b"encv" {
+                assert!(result.is_err());
+                assert!(!output.exists());
+            } else {
+                result?;
+                assert!(fs::read(&output)?.windows(4).any(|w| w == tag));
+            }
         }
         Ok(())
     }

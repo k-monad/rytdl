@@ -59,6 +59,16 @@ fn correct_range(header: &str, start: u64, end: u64, total: u64) -> bool {
 
 pub struct Client(Handle);
 
+#[derive(Debug)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YouTube didn't serve this stream. Try another resolution.")
+    }
+}
+impl std::error::Error for Unavailable {}
+
 impl Client {
     pub fn new() -> io::Result<Self> {
         unsafe {
@@ -155,6 +165,9 @@ impl Client {
                     url = next.ok_or_else(|| {
                         io::Error::other("The server sent an invalid HTTPS redirect.")
                     })?;
+                }
+                Some("403" | "404" | "410") if media_host(&response.url) => {
+                    return Err(io::Error::other(Unavailable));
                 }
                 Some(code) => {
                     return Err(io::Error::other(format!(
