@@ -32,7 +32,7 @@ A matching fingerprint identifies the certificate. Use the attestation to verify
 
 ## Maintainer workflow
 
-1. Review the intended commit on `main`. In **Actions → Windows → Run workflow**, choose `main` and check **Self-sign and attest both executables**. Pull requests and ordinary pushes run the build and tests without signing.
+1. Review the intended commit on `main`. In **Actions → Windows → Run workflow**, choose `main` and check **Self-sign and attest both executables**. Use the default Windows 2025 image or select Windows 2022 if the default queue is delayed. Pull requests and ordinary pushes run the build and tests without signing.
 2. A dedicated GitHub-hosted Windows job downloads only the tested pair from the same run. It checks the filenames and version metadata, signs both files with SHA-256 and verifies each signature with the Windows SDK and the pinned fingerprint. It trusts the pinned certificate only on the disposable runner during verification.
 3. The job generates `SHA256SUMS.txt` from the signed bytes and creates GitHub attestations. Download `rytdl-windows-x64-self-signed` and verify both executables before publishing them separately with their checksums. The workflow cannot publish releases.
 4. Use a new version for a new release. Keep already published files and tags intact.

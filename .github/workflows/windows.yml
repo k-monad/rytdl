@@ -12,6 +12,13 @@ on:
         type: boolean
         default: false
         required: false
+      image:
+        description: GitHub-hosted Windows image
+        type: choice
+        options:
+          - windows-2025
+          - windows-2022
+        default: windows-2025
 
 permissions:
   contents: read
@@ -19,7 +26,7 @@ permissions:
 jobs:
   build:
     name: Build and test both executables
-    runs-on: windows-2025
+    runs-on: ${{ inputs.image == 'windows-2022' && 'windows-2022' || 'windows-2025' }}
     timeout-minutes: 25
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
@@ -81,7 +88,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.sign &&
       github.repository == 'k-monad/rytdl' && github.ref == 'refs/heads/main'
-    runs-on: windows-2025
+    runs-on: ${{ inputs.image == 'windows-2022' && 'windows-2022' || 'windows-2025' }}
     timeout-minutes: 15
     environment: windows-signing
     permissions:
